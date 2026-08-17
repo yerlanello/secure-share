@@ -1,0 +1,12 @@
+# Environment
+.env
+
+# Go
+*.exe
+*.test
+/bin/
+/tmp/
+
+# IDE
+.idea/
+.vscode/
