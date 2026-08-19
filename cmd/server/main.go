@@ -14,6 +14,7 @@ import (
 
 	"secure-share/internal/config"
 	"secure-share/internal/handler"
+	"secure-share/internal/queue"
 	"secure-share/internal/storage"
 )
 
@@ -44,7 +45,20 @@ func run() error {
 		return err
 	}
 
-	fileHandler := handler.NewFileHandler(pg, minioStorage)
+	mq, err := queue.New(cfg.RabbitMQURL)
+	if err != nil {
+		return err
+	}
+	defer mq.Close()
+
+	fileHandler := handler.NewFileHandler(pg, minioStorage, mq)
+
+	cleanupHandler := queue.NewCleanupHandler(mq, pg, minioStorage)
+	go func() {
+		if err := cleanupHandler.Run(ctx); err != nil {
+			slog.Error("cleanup consumer stopped with error", "error", err)
+		}
+	}()
 
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"secure-share/internal/models"
+	"secure-share/internal/queue"
 	"secure-share/internal/storage"
 )
 
@@ -23,10 +24,11 @@ const (
 type FileHandler struct {
 	pg    *storage.PostgresStorage
 	minio *storage.MinioStorage
+	mq    *queue.RabbitMQ
 }
 
-func NewFileHandler(pg *storage.PostgresStorage, minio *storage.MinioStorage) *FileHandler {
-	return &FileHandler{pg: pg, minio: minio}
+func NewFileHandler(pg *storage.PostgresStorage, minio *storage.MinioStorage, mq *queue.RabbitMQ) *FileHandler {
+	return &FileHandler{pg: pg, minio: minio, mq: mq}
 }
 
 // uploadResponse то что возвращаем клиенту после успешной загрузки
@@ -85,6 +87,14 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		// Для MVP просто логируем и возвращаем ошибку клиенту.
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
+	}
+
+	// Планируем автоматическое удаление через RabbitMQ delayed message.
+	// Если публикация не удалась — не роняем весь запрос (файл уже успешно
+	// загружен), просто логируем: в худшем случае файл провисит дольше
+	// положенного TTL, это не критичная ошибка для пользователя.
+	if err := h.mq.PublishCleanup(ctx, id, defaultTTL); err != nil {
+		slog.Error("publish cleanup message failed", "error", err, "file_id", id)
 	}
 
 	writeJSON(w, http.StatusCreated, uploadResponse{

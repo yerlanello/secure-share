@@ -17,6 +17,20 @@ services:
       timeout: 5s
       retries: 5
 
+  rabbitmq:
+    image: heidiks/rabbitmq-delayed-message-exchange:latest
+    environment:
+      RABBITMQ_DEFAULT_USER: secureshare
+      RABBITMQ_DEFAULT_PASS: secureshare_dev_pass
+    ports:
+      - "5672:5672"    
+      - "15672:15672"  
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   minio:
     image: minio/minio:latest
     command: server /data --console-address ":9001"

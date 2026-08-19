@@ -32,3 +32,5 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 	gopkg.in/ini.v1 v1.67.3 // indirect
 )
+
+require github.com/rabbitmq/amqp091-go v1.10.0

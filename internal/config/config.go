@@ -15,6 +15,8 @@ type Config struct {
 	MinioSecretKey string
 	MinioBucket    string
 	MinioUseSSL    bool
+
+	RabbitMQURL string
 }
 
 func Load() (*Config, error) {
@@ -31,6 +33,8 @@ func Load() (*Config, error) {
 		MinioSecretKey: getEnv("MINIO_SECRET_KEY", "minioadmin123"),
 		MinioBucket:    getEnv("MINIO_BUCKET", "secure-share-files"),
 		MinioUseSSL:    getEnv("MINIO_USE_SSL", "false") == "true",
+
+		RabbitMQURL: getEnv("RABBITMQ_URL", "amqp://secureshare:secureshare_dev_pass@localhost:5672/"),
 	}
 
 	if cfg.PostgresDSN == "" {
