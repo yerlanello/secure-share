@@ -40,13 +40,13 @@ func (s *PostgresStorage) CreateFile(ctx context.Context, f *models.File) (uuid.
 	query := `
 		INSERT INTO files (
 			filename, storage_key, size_bytes, content_type,
-			password_hash, max_downloads, expires_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			password_hash, owner_token_hash, max_downloads, expires_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id
 	`
 	err := s.pool.QueryRow(ctx, query,
 		f.Filename, f.StorageKey, f.SizeBytes, f.ContentType,
-		f.PasswordHash, f.MaxDownloads, f.ExpiresAt,
+		f.PasswordHash, f.OwnerTokenHash, f.MaxDownloads, f.ExpiresAt,
 	).Scan(&id)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("insert file: %w", err)
@@ -59,14 +59,14 @@ func (s *PostgresStorage) GetFile(ctx context.Context, id uuid.UUID) (*models.Fi
 	var f models.File
 	query := `
 		SELECT id, filename, storage_key, size_bytes, content_type,
-		       password_hash, max_downloads, download_count,
+		       password_hash, password_attempts, owner_token_hash, max_downloads, download_count,
 		       created_at, expires_at, deleted
 		FROM files
 		WHERE id = $1
 	`
 	err := s.pool.QueryRow(ctx, query, id).Scan(
 		&f.ID, &f.Filename, &f.StorageKey, &f.SizeBytes, &f.ContentType,
-		&f.PasswordHash, &f.MaxDownloads, &f.DownloadCount,
+		&f.PasswordHash, &f.PasswordAttempts, &f.OwnerTokenHash, &f.MaxDownloads, &f.DownloadCount,
 		&f.CreatedAt, &f.ExpiresAt, &f.Deleted,
 	)
 	if err != nil {
@@ -101,6 +101,33 @@ func (s *PostgresStorage) MarkDeleted(ctx context.Context, id uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("mark deleted: %w", err)
+	}
+	return nil
+}
+
+// IncrementPasswordAttempts атомарно увеличивает счётчик неудачных попыток ввода пароля.
+func (s *PostgresStorage) IncrementPasswordAttempts(ctx context.Context, id uuid.UUID) (int, error) {
+	var attempts int
+	query := `
+		UPDATE files
+		SET password_attempts = password_attempts + 1
+		WHERE id = $1
+		RETURNING password_attempts
+	`
+	err := s.pool.QueryRow(ctx, query, id).Scan(&attempts)
+	if err != nil {
+		return 0, fmt.Errorf("increment password attempts: %w", err)
+	}
+	return attempts, nil
+}
+
+// ResetPasswordAttempts обнуляет счётчик неудачных попыток ввода пароля.
+// Используется владельцем файла (через owner token) для разблокировки после rate limit.
+func (s *PostgresStorage) ResetPasswordAttempts(ctx context.Context, id uuid.UUID) error {
+	query := `UPDATE files SET password_attempts = 0 WHERE id = $1`
+	_, err := s.pool.Exec(ctx, query, id)
+	if err != nil {
+		return fmt.Errorf("reset password attempts: %w", err)
 	}
 	return nil
 }

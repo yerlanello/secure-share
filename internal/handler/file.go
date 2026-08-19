@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 
 	"secure-share/internal/models"
 	"secure-share/internal/queue"
@@ -33,8 +34,9 @@ func NewFileHandler(pg *storage.PostgresStorage, minio *storage.MinioStorage, mq
 
 // uploadResponse то что возвращаем клиенту после успешной загрузки
 type uploadResponse struct {
-	ID        string    `json:"id"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID         string    `json:"id"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	OwnerToken string    `json:"owner_token,omitempty"`
 }
 
 // Upload обрабатывает POST /upload (multipart/form-data, поле "file").
@@ -70,13 +72,41 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var passwordHash *string
+	if password := r.FormValue("password"); password != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			slog.Error("hash password failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to process password")
+			return
+		}
+		hashStr := string(hash)
+		passwordHash = &hashStr
+	}
+
+	ownerToken, err := generateOwnerToken()
+	if err != nil {
+		slog.Error("generate owner token failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to process upload")
+		return
+	}
+
+	ownerTokenHash, err := bcrypt.GenerateFromPassword([]byte(ownerToken), bcrypt.DefaultCost)
+	if err != nil {
+		slog.Error("hash owner token failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to process upload")
+		return
+	}
+
 	f := &models.File{
-		Filename:     header.Filename,
-		StorageKey:   storageKey,
-		SizeBytes:    header.Size,
-		ContentType:  contentType,
-		MaxDownloads: 1,
-		ExpiresAt:    time.Now().Add(defaultTTL),
+		Filename:       header.Filename,
+		StorageKey:     storageKey,
+		SizeBytes:      header.Size,
+		ContentType:    contentType,
+		PasswordHash:   passwordHash,
+		OwnerTokenHash: string(ownerTokenHash),
+		MaxDownloads:   1,
+		ExpiresAt:      time.Now().Add(defaultTTL),
 	}
 
 	id, err := h.pg.CreateFile(ctx, f)
@@ -98,8 +128,9 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, uploadResponse{
-		ID:        id.String(),
-		ExpiresAt: f.ExpiresAt,
+		ID:         id.String(),
+		ExpiresAt:  f.ExpiresAt,
+		OwnerToken: ownerToken,
 	})
 }
 
@@ -127,6 +158,30 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	if !f.IsAccessible() {
 		writeError(w, http.StatusGone, "file expired or download limit reached")
 		return
+	}
+
+	if f.HasPassword() {
+		if f.PasswordAttemptsExceeded() {
+			writeError(w, http.StatusTooManyRequests, "too many failed password attempts")
+			return
+		}
+
+		providedPassword := r.URL.Query().Get("password")
+		if providedPassword == "" {
+			writeError(w, http.StatusUnauthorized, "password required")
+			return
+		}
+
+		err := bcrypt.CompareHashAndPassword([]byte(*f.PasswordHash), []byte(providedPassword))
+		if err != nil {
+			attempts, incErr := h.pg.IncrementPasswordAttempts(ctx, id)
+			if incErr != nil {
+				slog.Error("increment password attempts failed", "error", incErr)
+			}
+			slog.Warn("wrong password attempt", "file_id", id, "attempts", attempts)
+			writeError(w, http.StatusUnauthorized, "incorrect password")
+			return
+		}
 	}
 
 	obj, err := h.minio.Download(ctx, f.StorageKey)
@@ -190,6 +245,60 @@ func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.pg.MarkDeleted(ctx, id); err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// resetAttemptsRequest — тело запроса на сброс попыток ввода пароля.
+type resetAttemptsRequest struct {
+	OwnerToken string `json:"owner_token"`
+}
+
+// ResetPasswordAttempts обрабатывает POST /files/{id}/reset-attempts.
+// Требует owner_token, выданный при загрузке файла — только владелец
+// может разблокировать файл после исчерпания лимита попыток пароля.
+func (h *FileHandler) ResetPasswordAttempts(w http.ResponseWriter, r *http.Request) {
+	idParam := chi.URLParam(r, "id")
+	id, err := uuid.Parse(idParam)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+
+	var req resetAttemptsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.OwnerToken == "" {
+		writeError(w, http.StatusBadRequest, "owner_token required")
+		return
+	}
+
+	ctx := r.Context()
+	f, err := h.pg.GetFile(ctx, id)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		slog.Error("get file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(f.OwnerTokenHash), []byte(req.OwnerToken)); err != nil {
+		// Намеренно тот же статус и общий текст, что и для несуществующего файла —
+		// не даём атакующему понять, верный ли у него id, перебирая owner_token.
+		writeError(w, http.StatusUnauthorized, "invalid owner token")
+		return
+	}
+
+	if err := h.pg.ResetPasswordAttempts(ctx, id); err != nil {
+		slog.Error("reset password attempts failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}

@@ -1,0 +1,2 @@
+ALTER TABLE files
+    ADD COLUMN IF NOT EXISTS password_attempts INT NOT NULL DEFAULT 0;

@@ -15,7 +15,8 @@ type File struct {
 	SizeBytes   int64     `db:"size_bytes"`
 	ContentType string    `db:"content_type"`
 
-	PasswordHash *string `db:"password_hash"` // nil, если пароль не задан
+	PasswordHash     *string `db:"password_hash"` // nil, если пароль не задан
+	PasswordAttempts int     `db:"password_attempts"`
 
 	MaxDownloads  int `db:"max_downloads"`
 	DownloadCount int `db:"download_count"`
@@ -24,6 +25,8 @@ type File struct {
 	ExpiresAt time.Time `db:"expires_at"`
 
 	Deleted bool `db:"deleted"`
+
+	OwnerTokenHash string `db:"owner_token_hash"`
 }
 
 // IsExpired проверяет, истекло ли время жизни файла.
@@ -39,4 +42,16 @@ func (f *File) IsExhausted() bool {
 // IsAccessible — можно ли ещё скачать файл (не истёк, не исчерпан, не удалён).
 func (f *File) IsAccessible() bool {
 	return !f.Deleted && !f.IsExpired() && !f.IsExhausted()
+}
+
+const maxPasswordAttempts = 5
+
+// HasPassword — установлен ли пароль на этот файл.
+func (f *File) HasPassword() bool {
+	return f.PasswordHash != nil
+}
+
+// PasswordAttemptsExceeded — исчерпан ли лимит попыток ввода пароля.
+func (f *File) PasswordAttemptsExceeded() bool {
+	return f.PasswordAttempts >= maxPasswordAttempts
 }

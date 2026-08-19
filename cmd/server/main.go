@@ -67,6 +67,7 @@ func run() error {
 	r.Post("/upload", fileHandler.Upload)
 	r.Get("/download/{id}", fileHandler.Download)
 	r.Delete("/files/{id}", fileHandler.Delete)
+	r.Post("/files/{id}/reset-attempts", fileHandler.ResetPasswordAttempts)
 
 	srv := &http.Server{
 		Addr:    ":" + cfg.Port,
