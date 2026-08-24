@@ -27,6 +27,8 @@ type File struct {
 	Deleted bool `db:"deleted"`
 
 	OwnerTokenHash string `db:"owner_token_hash"`
+
+	EncryptionKey []byte `db:"encryption_key"`
 }
 
 // IsExpired проверяет, истекло ли время жизни файла.

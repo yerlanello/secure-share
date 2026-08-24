@@ -40,13 +40,13 @@ func (s *PostgresStorage) CreateFile(ctx context.Context, f *models.File) (uuid.
 	query := `
 		INSERT INTO files (
 			filename, storage_key, size_bytes, content_type,
-			password_hash, owner_token_hash, max_downloads, expires_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			password_hash, owner_token_hash, encryption_key, max_downloads, expires_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id
 	`
 	err := s.pool.QueryRow(ctx, query,
 		f.Filename, f.StorageKey, f.SizeBytes, f.ContentType,
-		f.PasswordHash, f.OwnerTokenHash, f.MaxDownloads, f.ExpiresAt,
+		f.PasswordHash, f.OwnerTokenHash, f.EncryptionKey, f.MaxDownloads, f.ExpiresAt,
 	).Scan(&id)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("insert file: %w", err)
@@ -59,14 +59,14 @@ func (s *PostgresStorage) GetFile(ctx context.Context, id uuid.UUID) (*models.Fi
 	var f models.File
 	query := `
 		SELECT id, filename, storage_key, size_bytes, content_type,
-		       password_hash, password_attempts, owner_token_hash, max_downloads, download_count,
+		       password_hash, password_attempts, owner_token_hash, encryption_key, max_downloads, download_count,
 		       created_at, expires_at, deleted
 		FROM files
 		WHERE id = $1
 	`
 	err := s.pool.QueryRow(ctx, query, id).Scan(
 		&f.ID, &f.Filename, &f.StorageKey, &f.SizeBytes, &f.ContentType,
-		&f.PasswordHash, &f.PasswordAttempts, &f.OwnerTokenHash, &f.MaxDownloads, &f.DownloadCount,
+		&f.PasswordHash, &f.PasswordAttempts, &f.OwnerTokenHash, &f.EncryptionKey, &f.MaxDownloads, &f.DownloadCount,
 		&f.CreatedAt, &f.ExpiresAt, &f.Deleted,
 	)
 	if err != nil {

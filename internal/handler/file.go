@@ -12,6 +12,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"bytes"
+	"io"
+	"secure-share/internal/crypto"
 	"secure-share/internal/models"
 	"secure-share/internal/queue"
 	"secure-share/internal/storage"
@@ -66,7 +69,30 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	if err := h.minio.Upload(ctx, storageKey, file, header.Size, contentType); err != nil {
+
+	plaintext, err := io.ReadAll(file)
+	if err != nil {
+		slog.Error("read uploaded file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to read file")
+		return
+	}
+
+	encryptionKey, err := crypto.GenerateKey()
+	if err != nil {
+		slog.Error("generate encryption key failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to process upload")
+		return
+	}
+
+	ciphertext, err := crypto.Encrypt(encryptionKey, plaintext)
+	if err != nil {
+		slog.Error("encrypt file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to process upload")
+		return
+	}
+
+	ciphertextReader := bytes.NewReader(ciphertext)
+	if err := h.minio.Upload(ctx, storageKey, ciphertextReader, int64(len(ciphertext)), contentType); err != nil {
 		slog.Error("upload to minio failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "storage error")
 		return
@@ -105,6 +131,7 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		ContentType:    contentType,
 		PasswordHash:   passwordHash,
 		OwnerTokenHash: string(ownerTokenHash),
+		EncryptionKey:  encryptionKey,
 		MaxDownloads:   1,
 		ExpiresAt:      time.Now().Add(defaultTTL),
 	}
@@ -192,6 +219,20 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 	defer obj.Close()
 
+	ciphertext, err := io.ReadAll(obj)
+	if err != nil {
+		slog.Error("read encrypted file from minio failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "storage error")
+		return
+	}
+
+	plaintext, err := crypto.Decrypt(f.EncryptionKey, ciphertext)
+	if err != nil {
+		slog.Error("decrypt file failed", "error", err, "file_id", id)
+		writeError(w, http.StatusInternalServerError, "failed to decrypt file")
+		return
+	}
+
 	// Инкрементим счётчик ДО отдачи файла, а не после.
 	// Иначе если клиент оборвёт соединение на середине скачивания,
 	// а мы посчитаем download только "после" — лимит можно обойти повторными обрывами.
@@ -206,7 +247,7 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, f.Filename))
 	w.WriteHeader(http.StatusOK)
 
-	if _, err := writeStream(w, obj); err != nil {
+	if _, err := writeStream(w, bytes.NewReader(plaintext)); err != nil {
 		slog.Error("stream file to client failed", "error", err)
 		return
 	}
